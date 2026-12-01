@@ -428,11 +428,12 @@ static const CGFloat kFillAspectTolerance = 0.08;
                 UIBarButtonItem *controlBarButton = [self createKeyButtonWithTitle:@"ctrl" symbol:nil accessibilityLabel:@"Control" keyCode:0xA2 isToggleable:YES];
                 UIBarButtonItem *altBarButton = [self createKeyButtonWithTitle:@"alt" symbol:nil accessibilityLabel:@"Alt" keyCode:0xA4 isToggleable:YES];
                 UIBarButtonItem *deleteBarButton = [self createKeyButtonWithTitle:nil symbol:@"delete.right" accessibilityLabel:@"Delete" keyCode:0x2E isToggleable:NO];
+                UIBarButtonItem *displayBarButton = [self createDisplayMenuButton];
                 UIBarButtonItem *flexibleSpace = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
 
                 // Modifier and special keys on the left, dismiss on the right,
                 // matching where iOS puts its own keyboard-dismiss control
-                [customToolbarView setItems:@[windowsBarButton, escapeBarButton, tabBarButton, shiftBarButton, controlBarButton, altBarButton, deleteBarButton, flexibleSpace, doneBarButton]];
+                [customToolbarView setItems:@[windowsBarButton, escapeBarButton, tabBarButton, shiftBarButton, controlBarButton, altBarButton, deleteBarButton, displayBarButton, flexibleSpace, doneBarButton]];
                 keyInputField.inputAccessoryView = customToolbarView;
 #endif
                 [keyInputField becomeFirstResponder];
@@ -494,6 +495,87 @@ static const CGFloat kFillAspectTolerance = 0.08;
     config.background = background;
     button.configuration = config;
     button.accessibilityTraits = isOn ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
+}
+
+// Sends a key chord to the host: presses each key in order, then releases
+// them in reverse order, like a person holding the keys down together.
+- (void)sendKeyCombo:(NSArray<NSNumber *> *)keyCodes {
+    for (NSNumber *keyCode in keyCodes) {
+        LiSendKeyboardEvent([keyCode shortValue], KEY_ACTION_DOWN, 0);
+        usleep(20 * 1000);
+    }
+    usleep(50 * 1000);
+    for (NSNumber *keyCode in [keyCodes reverseObjectEnumerator]) {
+        LiSendKeyboardEvent([keyCode shortValue], KEY_ACTION_UP, 0);
+        usleep(20 * 1000);
+    }
+}
+
+// A keycap that opens a menu for choosing which host display is streamed,
+// or for moving a window onto the display currently being streamed.
+- (UIBarButtonItem *)createDisplayMenuButton {
+    UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+    config.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(6, 10, 6, 10);
+    config.image = [UIImage systemImageNamed:@"display.2"];
+    config.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightMedium];
+
+    UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+    button.accessibilityLabel = @"Displays";
+    [self styleKeyButton:button isKeycap:YES isOn:NO];
+    [button.heightAnchor constraintEqualToConstant:34].active = YES;
+    [button.widthAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+
+    __weak typeof(self) weakSelf = self;
+
+    // Sunshine switches the captured display on Ctrl+Alt+Shift+F1 to F12,
+    // where F1 is the host's first display, F2 the second, and so on.
+    NSMutableArray<UIMenuElement *> *displayActions = [NSMutableArray array];
+    for (int i = 0; i < 4; i++) {
+        NSString *title = [NSString stringWithFormat:@"Display %d", i + 1];
+        [displayActions addObject:[UIAction actionWithTitle:title
+                                                      image:[UIImage systemImageNamed:@"display"]
+                                                 identifier:nil
+                                                    handler:^(__kindof UIAction *action) {
+            [weakSelf sendKeyCombo:@[@0xA2, @0xA4, @0xA0, @(0x70 + i)]];
+        }]];
+    }
+    UIMenu *switchMenu = [UIMenu menuWithTitle:@"Stream Display"
+                                         image:nil
+                                    identifier:nil
+                                       options:UIMenuOptionsDisplayInline
+                                      children:displayActions];
+
+    // Windows moves the focused window between displays with Win+Shift+Left/Right.
+    // Task View (Win+Tab) shows every window so one can be tapped to focus it first.
+    UIAction *pickWindow = [UIAction actionWithTitle:@"Pick a Window (Task View)"
+                                               image:[UIImage systemImageNamed:@"rectangle.on.rectangle"]
+                                          identifier:nil
+                                             handler:^(__kindof UIAction *action) {
+        [weakSelf sendKeyCombo:@[@0x5B, @0x09]];
+    }];
+    UIAction *moveLeft = [UIAction actionWithTitle:@"Move Window to Left Display"
+                                             image:[UIImage systemImageNamed:@"arrow.left.square"]
+                                        identifier:nil
+                                           handler:^(__kindof UIAction *action) {
+        [weakSelf sendKeyCombo:@[@0x5B, @0xA0, @0x25]];
+    }];
+    UIAction *moveRight = [UIAction actionWithTitle:@"Move Window to Right Display"
+                                              image:[UIImage systemImageNamed:@"arrow.right.square"]
+                                         identifier:nil
+                                            handler:^(__kindof UIAction *action) {
+        [weakSelf sendKeyCombo:@[@0x5B, @0xA0, @0x27]];
+    }];
+    UIMenu *moveMenu = [UIMenu menuWithTitle:@"Bring a Window Here"
+                                       image:nil
+                                  identifier:nil
+                                     options:UIMenuOptionsDisplayInline
+                                    children:@[pickWindow, moveLeft, moveRight]];
+
+    button.menu = [UIMenu menuWithTitle:@"" children:@[switchMenu, moveMenu]];
+    button.showsMenuAsPrimaryAction = YES;
+
+    return [[UIBarButtonItem alloc] initWithCustomView:button];
 }
 
 - (void)toolbarButtonClicked:(UIButton *)sender {
